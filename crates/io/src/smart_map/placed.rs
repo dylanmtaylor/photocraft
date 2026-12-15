@@ -278,3 +278,20 @@ pub fn stored_size(d: &Descriptor) -> Option<(f64, f64)> {
     let sz = get_desc(d, "Sz  ")?;
     Some((num(sz.get("Wdth"))?, num(sz.get("Hght"))?)).filter(|(w, h)| *w > 0.0 && *h > 0.0)
 }
+
+/// `SoLd`/`SoLE` block data `data` with the source size it stores (`Sz  `) set to `size` and every
+/// other item kept: the record of a placement that now measures its contents in their own pixels
+/// instead of the size the record stored for them. `None` when `data` is not a `soLD` structure or
+/// `size` is not a positive, finite size.
+pub fn with_stored_size(data: &[u8], size: (f64, f64)) -> Option<Vec<u8>> {
+    let usable = |v: f64| v.is_finite() && v > 0.0;
+    if !usable(size.0) || !usable(size.1) {
+        return None;
+    }
+    let mut d = super::sold_descriptor(data)?;
+    set(&mut d, "Sz  ", Value::Descriptor(Descriptor::new("Pnt ").with("Wdth", Value::Double(size.0)).with("Hght", Value::Double(size.1))));
+    // The `soLD` key and its version stay as the record had them.
+    let mut out = data.get(..8)?.to_vec();
+    out.extend(VersionedDescriptor::new(d).to_bytes());
+    Some(pad4(out))
+}

@@ -107,12 +107,16 @@ pub(super) fn reset_transform(s: &mut Session, p: &Value) -> Result<Value> {
     if let Some(name) = stuck.first() {
         return Err(other(format!("the {name} smart filter is not supported, so the smart object's transform can't be reset")));
     }
+    // A placed layer opened from a PSD may still be placed by the size its record stores rather
+    // than by its contents' pixels (#10553). The reset measures and re-renders the contents in
+    // their pixels, so it reads the placement restated in them.
+    let restated = super::contents::psd_units_fit(&st.doc, sm);
     // Already at 100 %, unrotated, unskewed, without Distort, Perspective or Warp (a whole-pixel move
     // is no transform: the reset keeps the object where it sits): the reference application leaves
     // the item enabled and changes nothing, adding no History state (#18286), so the document's
     // changed flag stays as it was too. Checked after the refusals the step has always made (a filter
     // it can't apply, a layer locked in place), which stay as they were.
-    if sm.warp.is_none() && sm.perspective.is_none() && sm.transform.m[..4] == [1.0, 0.0, 0.0, 1.0] {
+    if restated.is_none() && sm.warp.is_none() && sm.perspective.is_none() && sm.transform.m[..4] == [1.0, 0.0, 0.0, 1.0] {
         if crate::transform_cmds::locked_for_transform(&st.doc, id) {
             let name = st.doc.layer(id).map_or("", |l| l.name.as_str());
             return Err(other(format!("layer \"{name}\" is locked")));
@@ -122,7 +126,10 @@ pub(super) fn reset_transform(s: &mut Session, p: &Value) -> Result<Value> {
     // The contents' own box in source pixels: 100 % maps it one-to-one onto the document.
     let [x0, y0, x1, y1] = source_box(&st.doc, sm).ok_or_else(|| other("the smart object's contents are unavailable"))?;
     let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
-    let old = placement(sm);
+    let old = match &restated {
+        Some((m, _)) => placement(sm).mul(&affine_homography(m)),
+        None => placement(sm),
+    };
     // The object stays where it is: the average of the placement's four corners, which is its
     // centre for an affine placement and the quad's centre once Distort or Perspective bent it.
     let (mut sx, mut sy) = (0.0, 0.0);
@@ -142,6 +149,10 @@ pub(super) fn reset_transform(s: &mut Session, p: &Value) -> Result<Value> {
     }
     // The History state is plural, the entry is not (#18285).
     s.edit("Reset Transforms", |doc, _| {
+        // The placement `old` measured, its record made to say so (`Sz  ` becomes the contents'
+        // pixel size), so a later Save Contents, Replace Contents or copy doesn't restate the
+        // reset placement a second time.
+        super::contents::restate_psd_placement_keeping_record(doc, id)?;
         // The Warp is part of what the reference takes back, so the re-render below starts from the
         // unwarped contents. How far a painted Smart Filter mask should follow a cleared warp is
         // unmeasured: here it follows the placement, as it does under Free Transform.
@@ -428,6 +439,10 @@ pub(super) fn via_copy(s: &mut Session, p: &Value) -> Result<Value> {
         let mut copy = src.duplicate();
         copy.name = doc.copy_name(&src.name);
         if let LayerContent::Smart(sm) = &mut copy.content {
+            // The copy drops the PSD record that placed it: restate its placement in source pixels first (#10553).
+            if let Some((m, pixels)) = super::contents::psd_units_fit(doc, sm) {
+                super::contents::compose_fit(sm, &m, pixels);
+            }
             // Independent contents: resolve to embedded bytes and drop the shared PSD uuid.
             sm.contents_id = SmartContentsId::fresh();
             if let Some((file_name, bytes)) = source_bytes(&doc.metadata, &sm.source) {

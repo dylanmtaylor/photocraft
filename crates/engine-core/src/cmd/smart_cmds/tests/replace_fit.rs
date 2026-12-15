@@ -437,3 +437,66 @@ fn a_readable_replacement_named_like_a_vector_still_replaces() {
     assert!(same_corners(&corners(&doc, &smart_of(&doc, id)), &FRAME), "and it is fitted like any other");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Where the placement puts eight points of the contents' own box (its corners and edge middles)
+/// once the warp has moved them: the art's warped outline, sampled at the same source pixels
+/// whatever box the warp itself is defined over.
+fn art_quad(doc: &Document, sm: &SmartObject) -> Vec<[f64; 2]> {
+    let w = sm.warp.clone().expect("a warp");
+    let [x0, y0, x1, y1] = source_box(doc, sm).expect("the contents' source frame");
+    let (mx, my) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+    let h = placement(sm);
+    [(x0, y0), (mx, y0), (x1, y0), (x1, my), (x1, y1), (mx, y1), (x0, y1), (x0, my)]
+        .iter()
+        .map(|&(x, y)| {
+            let (u, v) = w.map(x, y);
+            let (px, py) = h.apply(u, v);
+            [px, py]
+        })
+        .collect()
+}
+
+/// A custom warp drawn over a box other than the contents' (here a margin around them) keeps
+/// warping the same part of the art after a replacement: its box steps back with its points, so
+/// every source pixel keeps its place in the mesh, rather than the mesh being spread over the new
+/// contents' box and bending the art somewhere else.
+#[test]
+fn a_custom_warp_over_a_margin_keeps_warping_the_same_art() {
+    let dir = temp_dir("warp-margin");
+    let (mut s, id) = vector_session("Topper", Affine::translate(4.0, 6.0), true);
+    // A bow over the 20 × 10 contents with a margin of 2 × 1 px around them.
+    let mesh = BezierMesh::fit(&|u, v| [-2.0 + 24.0 * u, -1.0 + 12.0 * v + 6.0 * u * (1.0 - u)], vec![0.0, 0.5, 1.0], vec![0.0, 0.5, 1.0]);
+    set_warp(&mut s, id, Warp::custom(mesh, [-2.0, -1.0, 22.0, 11.0]));
+    let doc = s.active().unwrap().doc.clone();
+    let before = art_quad(&doc, &smart_of(&doc, id));
+    let r = replace(&mut s, &dir, id, "wide.png", 40, 20);
+    assert_eq!(r["warnings"], json!([]), "the warp followed the fit: {r}");
+    let doc = s.active().unwrap().doc.clone();
+    let after = art_quad(&doc, &smart_of(&doc, id));
+    assert!(near(&after, &before, 1e-6), "the art's warped outline stays where it was: {before:?} then {after:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A native vector's preview can frame it at a fractional size (20.4 × 10.2 here), which its
+/// display canvas rounds to whole pixels. A replacement fills the exact frame, not the rounded
+/// canvas, so it covers the same document area the vector did.
+#[test]
+fn a_replacement_fills_a_fractional_vector_frame_exactly() {
+    const FRACTIONAL: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="20.4" height="10.2"><rect width="20.4" height="10.2" fill="#336699"/></svg>"##;
+    let dir = temp_dir("fractional");
+    let (mut s, id) = vector_session("Topper", Affine::translate(4.0, 6.0), true);
+    s.edit("fractional preview", |doc, _| {
+        let LayerContent::Smart(sm) = &mut doc.layer_mut(id).unwrap().content else { panic!("smart object") };
+        sm.vector_preview = Some(VectorPreview { source_hash: *blake3::hash(AI).as_bytes(), svg: Arc::new(FRACTIONAL.as_bytes().to_vec()) });
+        Ok(())
+    })
+    .unwrap();
+    // The preview's own frame, placed at (4, 6) at 100 %.
+    let frame = [[4.0, 6.0], [24.4, 6.0], [24.4, 16.2], [4.0, 16.2]];
+    let r = replace(&mut s, &dir, id, "same.png", 20, 10);
+    assert_eq!(r["warnings"], json!([]), "a replacement of the frame's shape says nothing: {r}");
+    let doc = s.active().unwrap().doc.clone();
+    let after = corners(&doc, &smart_of(&doc, id));
+    assert!(near(&after, &frame, 1e-9), "the PNG fills the vector's exact frame {frame:?}, not {after:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
