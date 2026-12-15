@@ -9,6 +9,7 @@ mod define_brush_scratch;
 mod lut_row_cache_purge;
 mod mask_cache_purge;
 mod memory_gate;
+mod pattern_blur_cache_purge;
 mod render_video_scratch;
 mod scratch_disk;
 mod scratch_pause;

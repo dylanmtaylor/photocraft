@@ -98,6 +98,11 @@ pub(super) fn purge(s: &mut Session, what: &str) -> Result<Value> {
             freed = freed.saturating_add(luts);
             items.push("adjustment table cache");
         }
+        let blurs = photocraft_compose::pattern::purge_prefilter_cache();
+        if blurs > 0 {
+            freed = freed.saturating_add(blurs);
+            items.push("pattern blur cache");
+        }
     }
     s.edit_state.fade = None;
     let msg = if items.is_empty() { "nothing to purge".to_string() } else { format!("purged {}", items.join(", ")) };
@@ -129,6 +134,7 @@ pub(super) fn can_purge_all(s: &Session) -> std::result::Result<(), String> {
             || crate::smart_cmds::source_cache_bytes() > 0
             || photocraft_paint::mip_cache_bytes() > 0
             || photocraft_compose::lut_rows::cache_bytes() > 0
+            || photocraft_compose::pattern::prefilter_cache_bytes() > 0
         {
             Ok(())
         } else {

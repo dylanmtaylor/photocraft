@@ -176,6 +176,7 @@ pub fn discard_unreadable_pixel_caches() {
         super::bounds::purge();
         super::masks::purge();
         super::shape_split::purge();
+        super::pattern::purge_prefilter_cache();
     }
 }
 
