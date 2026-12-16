@@ -23,7 +23,16 @@ impl Compositor {
         let layer = &*f.layer;
         let canvas = doc.bounds();
         let is_group = matches!(layer.content, LayerContent::Group(_));
-        let shape_key = if is_group { fx::group_key(layer, &doc.global_light, &mut |_| {}) } else { fx::shape_key(layer, canvas) };
+        // A group's shape follows the canvas where it holds a fill layer, whose shape ends there
+        // (#16209), while an artboard's region stays put: the canvas is part of its key.
+        let shape_key = if is_group {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            (fx::group_key(layer, &doc.global_light, &mut |_| {}), canvas.x0, canvas.y0, canvas.x1, canvas.y1).hash(&mut h);
+            h.finish()
+        } else {
+            fx::shape_key(layer, canvas)
+        };
         let (content_src, mask_src) = if is_group { (None, None) } else { fx::shape_sources(layer) };
         let frame = self.frame;
         let (rw, rh) = (region.width(), region.height());
