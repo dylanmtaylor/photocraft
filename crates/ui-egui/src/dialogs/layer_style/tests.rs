@@ -978,3 +978,88 @@ fn layer_style_checkbox_drag_clears_then_checks_without_touching_the_next_effect
     fast_checkbox_drag(&mut h, [shadow, stroke, bevel]);
     assert_eq!(states(h.state()), [true; 4]);
 }
+
+/// The picker lists the framework's contour presets and the engine has its own table of the same names: a preset
+/// crosses the command parameter by name in both directions, whatever either table's points.
+#[test]
+fn every_contour_preset_survives_both_directions() {
+    use super::contour::{from_param, to_param};
+    for preset in craft::imaging::layer_style::Contour::presets() {
+        let param = to_param(&preset);
+        assert_eq!(param, json!(preset.name), "{} is sent by name", preset.name);
+        assert_eq!(from_param(&param).as_ref(), Some(&preset), "{} comes back as the picker's preset", preset.name);
+    }
+}
+
+#[test]
+fn the_engines_built_in_contour_is_the_picker_preset_of_that_name() {
+    use super::contour::from_param;
+    use photocraft_engine::layer_style::{builtin_contour, contour_param};
+    for preset in craft::imaging::layer_style::Contour::presets() {
+        let Some(built_in) = builtin_contour(&preset.name) else { panic!("{} is not an engine built-in", preset.name) };
+        assert_eq!(from_param(&contour_param(&built_in)).as_ref(), Some(&preset), "{} from the engine's curve", preset.name);
+    }
+}
+
+#[test]
+fn an_edited_contour_preset_is_sent_as_its_curve() {
+    let mut edited = craft::imaging::layer_style::Contour::preset("Ring").unwrap();
+    edited.points[1].output += 0.01;
+    assert!(super::contour::to_param(&edited).is_object());
+}
+
+/// The framework's Ring as a stored curve object: a Satin saved before the engine's Ring point moved (#17342).
+fn framework_ring_curve() -> Value {
+    let ring = craft::imaging::layer_style::Contour::preset("Ring").unwrap();
+    let points: Vec<Value> = ring.points.iter().map(|p| json!([p.input, p.output])).collect();
+    let corners: Vec<bool> = ring.points.iter().map(|p| p.corner).collect();
+    json!({"name": "Ring", "points": points, "corners": corners})
+}
+
+/// A stored curve the picker shows as a preset keeps its points through an unchanged OK; picking that preset over
+/// another contour applies the engine's curve of that name.
+#[test]
+fn an_unchanged_ok_keeps_a_stored_curve_that_looks_like_a_preset() {
+    let mut s = session();
+    s.execute("layer.layerStyle.satin", json!({"contour": framework_ring_curve()})).unwrap();
+    let before = layer_effects(&s);
+    let Effect::Satin(stored) = &before[0] else { panic!("a satin") };
+    let built_in = photocraft_engine::layer_style::builtin_contour("Ring").unwrap();
+    assert_ne!(stored.contour, built_in, "the stored curve is not the engine's Ring");
+    reapply(&mut s);
+    assert_eq!(layer_effects(&s), before, "OK without edits keeps the stored curve");
+
+    s.execute("layer.layerStyle.satin", json!({"contour": "Gaussian"})).unwrap();
+    let id = s.active().unwrap().active_layer.unwrap();
+    let mut d = LayerStyleDraft::new(drafted(&s));
+    let satin = d.style.instances(EffectKind::Satin).next().unwrap();
+    d.set_param(satin, "contour", StyleValue::Contour(craft::imaging::layer_style::Contour::preset("Ring").unwrap()));
+    apply(&d.style, id, None, |cmd, p| s.execute(cmd, p).map_err(|e| e.to_string())).unwrap();
+    let Effect::Satin(picked) = &layer_effects(&s)[0] else { panic!("a satin") };
+    assert_eq!(picked.contour, built_in, "picking Ring applies the engine's Ring");
+}
+
+/// The Contour Editor opened on a preset starts from the curve the engine renders, and an unchanged OK leaves the
+/// picker on that preset.
+#[test]
+fn the_contour_editor_edits_the_engines_curve_of_a_preset() {
+    use craft::imaging::layer_style::Contour;
+    use craft::imaging::ui::layer_style::{ContourEditorDialog, ContourRequest};
+    let mut app = app_with_layer(32);
+    app.run("layer.layerStyle.satin", json!({"contour": "Ring"})).unwrap();
+    let id = open(&mut app, None).unwrap();
+    let satin = first_of(&app, id, EffectKind::Satin);
+    let ring = Contour::preset("Ring").unwrap();
+    assert_eq!(param(&draft(&app, id).style, satin, "contour"), Some(StyleValue::Contour(ring.clone())), "the picker shows Ring");
+    super::contour::open_editor(&mut app, id, ContourRequest::new(format!("{}/contour", satin.key()), ring.clone()));
+    let Some((_, Child::Editor { id: editor, .. })) = app.layer_style_child.clone() else { panic!("the editor is open") };
+    let shown = app.framework.dialogs.get_by_id::<ContourEditorDialog>(editor).unwrap().current().clone();
+    let engine = photocraft_engine::layer_style::builtin_contour("Ring").unwrap();
+    let points: Vec<(f32, f32)> = shown.points.iter().map(|p| (p.input, p.output)).collect();
+    let photocraft_doc::Contour::Custom { points: expected, .. } = &engine else { panic!("a curve") };
+    let expected: Vec<(f32, f32)> = expected.iter().map(|p| (p.input, p.output)).collect();
+    assert_eq!(points, expected, "the editor shows the engine's Ring");
+    ok(&mut app, editor);
+    super::contour::answered(&mut app, id);
+    assert_eq!(param(&draft(&app, id).style, satin, "contour"), Some(StyleValue::Contour(ring)), "the picker still shows Ring");
+}

@@ -6,7 +6,7 @@ use craft::imaging::ui::layer_style::{ContourAction, ContourEditorDialog, Contou
 use craft::ui::dialog::{DialogId, DialogResult};
 use photocraft_doc::Contour as DocContour;
 use photocraft_doc::adjust::CurvePoint;
-use photocraft_engine::layer_style::{contour_from_param, contour_param, contour_to_shc};
+use photocraft_engine::layer_style::{builtin_contour, contour_from_param, contour_param, contour_to_shc};
 use photocraft_engine::presets::PresetsExt;
 use serde_json::{Value, json};
 
@@ -44,13 +44,43 @@ fn name_of(c: &DocContour) -> String {
     }
 }
 
-/// The contour a command parameter names (a preset's name or a curve object).
-pub(super) fn from_param(v: &Value) -> Option<Contour> {
-    contour_from_param(v).map(|c| from_doc(&c))
+/// The framework's preset of `c`'s name when `c` is the engine's built-in of that name, so the picker recognises it
+/// even where the two tables' points differ.
+fn as_preset(c: &DocContour) -> Option<Contour> {
+    let DocContour::Custom { name, .. } = c else { return None };
+    if builtin_contour(name).as_ref() != Some(c) {
+        return None;
+    }
+    Contour::preset(name)
 }
 
-/// The command parameter for `c`: a preset's name when it is that preset, else the curve itself.
+/// The contour a command parameter names (a preset's name or a curve object), an engine built-in as the picker's
+/// preset of that name ([`as_preset`]).
+pub(super) fn from_param(v: &Value) -> Option<Contour> {
+    let c = contour_from_param(v)?;
+    Some(as_preset(&c).unwrap_or_else(|| from_doc(&c)))
+}
+
+/// The curve the engine renders for `c`: an unchanged framework preset is the engine's built-in of that name, else
+/// `c` itself.
+fn engine_curve(c: &Contour) -> Contour {
+    match builtin_contour(&c.name).filter(|_| c.is_preset()) {
+        Some(built_in) => from_doc(&built_in),
+        None => c.clone(),
+    }
+}
+
+/// `c` as the Layer Style dialog keeps it: the engine's built-in of a name is the picker's preset of that name.
+fn recognised(c: Contour) -> Contour {
+    as_preset(&to_doc(&c)).unwrap_or(c)
+}
+
+/// The command parameter for `c`: a preset's name when it is an unchanged framework preset, else the
+/// curve itself, so the engine applies its own curve of that name.
 pub(super) fn to_param(c: &Contour) -> Value {
+    if c.is_preset() {
+        return json!(c.name);
+    }
     contour_param(&to_doc(c))
 }
 
@@ -73,8 +103,11 @@ pub(super) fn sampler(points: &[[f32; 2]]) -> Vec<f32> {
 }
 
 /// Opens the Contour Editor on `request` as a child of the Layer Style dialog `parent`.
-pub(super) fn open_editor(app: &mut PhotocraftApp, parent: DialogId, request: ContourRequest) {
+/// The editor starts from the curve the engine renders ([`engine_curve`]), so an edit starts from the points the
+/// preview shows; Cancel restores the contour as the dialog held it.
+pub(super) fn open_editor(app: &mut PhotocraftApp, parent: DialogId, mut request: ContourRequest) {
     let (key, initial) = (request.key.clone(), request.contour.clone());
+    request.contour = engine_curve(&request.contour);
     let id = app.framework.dialogs.open_child(ContourEditorDialog::new(request).sampler(sampler), parent);
     app.layer_style_child = Some((parent, Child::Editor { id, key, initial }));
 }
@@ -86,7 +119,7 @@ pub(super) fn answered(app: &mut PhotocraftApp, parent: DialogId) {
     let Some(Child::Editor { id, key, initial }) = child_of(app, parent).cloned() else { return };
     if let Some(open) = app.framework.dialogs.get_mut_by_id::<ContourEditorDialog>(id) {
         let action = open.take_action();
-        let live = open.changed().then(|| open.current().clone());
+        let live = open.changed().then(|| recognised(open.current().clone()));
         if let Some(contour) = live {
             set_contour(app, parent, &key, contour);
         }
@@ -97,7 +130,7 @@ pub(super) fn answered(app: &mut PhotocraftApp, parent: DialogId) {
     }
     take_child(app, parent);
     match app.framework.dialogs.take_by_id::<ContourEditorDialog>(id) {
-        Some(DialogResult::Ok(contour)) => set_contour(app, parent, &key, contour),
+        Some(DialogResult::Ok(contour)) => set_contour(app, parent, &key, recognised(contour)),
         _ => set_contour(app, parent, &key, initial),
     }
 }

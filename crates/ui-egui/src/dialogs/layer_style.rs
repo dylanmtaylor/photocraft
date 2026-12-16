@@ -1033,6 +1033,23 @@ fn effect_entry(fx: Option<&Value>, kind: &str, mut params: Value, initial_light
                     }
                 }
             }
+            if let Some(effect) = EffectKind::from_key(kind)
+                && let Ok(original) = serde_json::from_value::<Effect>(fx.clone())
+                && let Some(edits) = params.as_object_mut()
+            {
+                // An untouched contour goes back as it was stored: a stored curve that equals a framework preset
+                // but not the engine's built-in of that name (a Ring saved before #17342) keeps its points.
+                let shown = values_of(&original, initial_light_angle.unwrap_or(120.0) as f32);
+                let spec = EffectSpec::photoshop(effect);
+                for (key, edited) in edits.iter_mut() {
+                    if matches!(spec.field(key).map(|f| &f.kind), Some(FieldKind::Contour { .. }))
+                        && let Some(opened) = shown.get(key)
+                        && contour::from_param(opened).is_some_and(|c| contour::from_param(edited).as_ref() == Some(&c))
+                    {
+                        *edited = opened.clone();
+                    }
+                }
+            }
             json!({"kind": kind, "fx": fx, "params": params})
         }
         // A new instance: the page shows the factory defaults merged with the edits, and the engine
